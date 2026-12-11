@@ -1,99 +1,153 @@
-﻿using Microsoft.VisualBasic;
-using System.ComponentModel;
-using System.Diagnostics.Tracing;
-using System.Drawing;
+﻿using System;
+using System.Globalization;
+using System.IO;
 
 namespace sem_1_lab_03_report_generator
 {
-    internal class Program
+    public static class Program
     {
-        static void Main(string[] args)
+        private const string EventName = "Восстание Ледяного Пламени";
+
+        private static void Main()
         {
-            string path = (Path.GetFullPath("event_server.log"));
-            string[] lines = File.ReadAllLines(path);
-            bool EventRunning = false;
-            int EventStartIndex = 0;
-            int EventEndIndex = 0;
-            int ErrorsCounter = 0;
-            int WarningsCounter = 0;
-            int EventWinPoints = 0;
-            int EventLoosPoints = 0;
-            string EventLoot = "";
-            string Winner = "";
-            while (EventRunning == false)
+            try
             {
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    string line = lines[i];
-                    int FisrtStr = line.IndexOf("]");
-                    int StrNeed = line.IndexOf("]", FisrtStr + 1) + 2;
-                    string message = line.Substring(StrNeed);
-                    if (message.IndexOf("Событие началось: Восстание Ледяного Пламени") != -1)
-                    {
-                        EventRunning = true;
-                        EventStartIndex = i;
-                    }
-                }
+                string[] lines = File.ReadAllLines("event_server.log");
+                Console.WriteLine(BuildReport(lines));
             }
-            while (EventEndIndex == 0)
+            catch (IOException error)
             {
-                for (int i = EventStartIndex; i < lines.Length; i++)
+                Console.WriteLine("Ошибка чтения журнала: " + error.Message);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Console.WriteLine("Нет доступа к файлу event_server.log.");
+            }
+            catch (FormatException error)
+            {
+                Console.WriteLine(error.Message);
+            }
+        }
+
+        public static string BuildReport(string[] lines)
+        {
+            const string winnerMarker = " объявлены победителями события";
+            const string lootMarker = " получили ивентовый предмет:";
+            const string consolationMarker = " получили утешительную награду:";
+
+            bool isEventRunning = false;
+            bool isEventClosed = false;
+            DateTime eventDate = default;
+            int warnings = 0;
+            int errors = 0;
+            string? winner = null;
+            string? loot = null;
+            int? winnerPoints = null;
+            int? consolationPoints = null;
+            string closingMessage = $"Событие \"{EventName}\" закрыто";
+
+            foreach (string line in lines)
+            {
+                int messageStart = line.IndexOf("] ", StringComparison.Ordinal);
+                if (messageStart < 0)
                 {
-                    string line = lines[i];
-                    int FisrtStr = line.IndexOf("[");
-                    string Inf = line.Substring(FisrtStr + 1, 4);
-                    if (Inf == "Warn")
+                    continue;
+                }
+                string message = line.Substring(messageStart + 2);
+
+                if (!isEventRunning)
+                {
+                    if (message != "Событие началось: " + EventName)
                     {
-                        WarningsCounter++;
                         continue;
                     }
-                    if (Inf == "Erro")
+                    int dateEnd = line.IndexOf(' ');
+                    eventDate = DateTime.ParseExact(line.Substring(0, dateEnd), "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture);
+                    isEventRunning = true;
+                }
+
+                string header = line.Substring(0, messageStart + 1);
+                if (header.Contains("[Warning]["))
+                {
+                    warnings++;
+                }
+                else if (header.Contains("[Error]["))
+                {
+                    errors++;
+                }
+
+                if (header.EndsWith("[Reward]", StringComparison.Ordinal))
+                {
+                    int winnerEnd = message.IndexOf(winnerMarker, StringComparison.Ordinal);
+                    if (winnerEnd >= 0)
                     {
-                        ErrorsCounter++;
-                        continue;
+                        winner = message.Substring(0, winnerEnd);
                     }
-                    if (line.IndexOf("объявлены победителями события") != -1)
+                    else if (message.Contains(consolationMarker))
                     {
-                        int WorkIndex = line.IndexOf("]");
-                        int TrueWorkIndex = line.IndexOf("]", WorkIndex + 1) + 2;
-                        Winner = line.Substring(TrueWorkIndex, line.IndexOf("объявлены победителями события") - TrueWorkIndex - 1);
+                        consolationPoints = ReadPoints(message, consolationMarker);
                     }
-                    if (line.IndexOf("получили ивентовый предмет:") != -1)
+                    else if (message.StartsWith("Ночные совы получили ", StringComparison.Ordinal) &&
+                             message.Contains(" очков события"))
                     {
-                        int WorkIndex = line.IndexOf("предмет:");
-                        EventLoot = line.Substring(WorkIndex + 9);
-                    }
-                    if (line.IndexOf("очков события") != -1 && line.IndexOf("утешительную награду") == -1)
-                    {
-                        int WorkIndexStart = line.IndexOf("получили") + 9;
-                        int WorkIndexEnd = line.IndexOf(" ", WorkIndexStart + 1);
-                        string WinPoints = line.Substring(WorkIndexStart, WorkIndexEnd - WorkIndexStart);
-                        EventWinPoints = Convert.ToInt32(WinPoints);
-                    }
-                    if (line.IndexOf("утешительную награду:") != -1)
-                    {
-                        int WorkIndexStart = line.IndexOf("награду:") + 9;
-                        int WorkIndexEnd = line.IndexOf(" ", WorkIndexStart + 1);
-                        string LoosPoints = line.Substring(WorkIndexStart, WorkIndexEnd - WorkIndexStart);
-                        EventLoosPoints = Convert.ToInt32(LoosPoints);
-                    }
-                    if (line.IndexOf("Событие \"Восстание Ледяного Пламени\" закрыто") != -1)
-                    {
-                        EventEndIndex = 1;
-                        break;
+                        winnerPoints = ReadPoints(message, " получили ");
                     }
                 }
+                else if (header.EndsWith("[Loot]", StringComparison.Ordinal))
+                {
+                    int lootStart = message.IndexOf(lootMarker, StringComparison.Ordinal);
+                    if (lootStart >= 0)
+                    {
+                        loot = message.Substring(lootStart + lootMarker.Length).Trim();
+                    }
+                }
+
+                if (message == closingMessage)
+                {
+                    isEventClosed = true;
+                    break;
+                }
             }
-            string StartLine = lines[EventStartIndex];
-            DateOnly EventDateOnly = new DateOnly(Convert.ToInt32(StartLine.Substring(0, 4)), Convert.ToInt32(StartLine.Substring(5, 2)), Convert.ToInt32(StartLine.Substring(8, 2)));
-            Console.WriteLine("Итоги события: Восстание Ледяного Пламени");
-            Console.WriteLine($"Дата: {EventDateOnly}");
-            Console.WriteLine($"Победитель: {Winner}");
-            Console.WriteLine($"Очки победителя: {EventWinPoints}");
-            Console.WriteLine($"Ивентовый предмет: {EventLoot}");
-            Console.WriteLine($"Утешительная награда Железных волков: {EventLoosPoints} очков");
-            Console.WriteLine($"Предупреждений во время события: {WarningsCounter}");
-            Console.WriteLine($"Ошибок во время события: {ErrorsCounter}");
+
+            if (!isEventRunning)
+            {
+                throw new FormatException("В журнале нет записи о начале события.");
+            }
+            if (!isEventClosed)
+            {
+                throw new FormatException("В журнале нет записи о закрытии события.");
+            }
+            if (winner == null || loot == null || winnerPoints == null || consolationPoints == null)
+            {
+                throw new FormatException("В журнале не хватает данных о победителе или наградах.");
+            }
+
+            string[] report =
+            {
+                "# Итоги события: " + EventName,
+                "",
+                $"Дата: {eventDate:dd.MM.yyyy}",
+                "Победитель: " + winner,
+                "Очки победителя: " + winnerPoints,
+                "Ивентовый предмет: " + loot,
+                $"Утешительная награда Железных волков: {consolationPoints} очков",
+                "Предупреждений во время события: " + warnings,
+                "Ошибок во время события: " + errors
+            };
+            return string.Join(Environment.NewLine, report);
+        }
+
+        private static int ReadPoints(string message, string marker)
+        {
+            int start = message.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+            string reward = message.Substring(start).Trim();
+            int end = reward.IndexOf(' ');
+            if (end < 1 || !int.TryParse(reward.Substring(0, end), out int points))
+            {
+                throw new FormatException("Не удалось прочитать число очков: " + message);
+            }
+            return points;
         }
     }
 }
